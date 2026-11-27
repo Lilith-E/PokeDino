@@ -99,24 +99,59 @@ def mask_overlay_figure(img_rgb: np.ndarray, mask: np.ndarray, title: str = "Car
     fig.tight_layout()
     return fig
 
+def finalize_mask(
+    prob_mask: np.ndarray,
+    threshold: float = 0.5,
+    erode_px: int = 1,
+    feather_px: int = 1,
+) -> np.ndarray:
+    """Binarize a soft mask probability map with optional morphological erosion and Gaussian feathering."""
+    mask = (prob_mask >= threshold).astype(np.float32)
+    if erode_px > 0:
+        k = int(erode_px) * 2 + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        mask = cv2.erode(mask, kernel)
+    if feather_px > 0:
+        mask = cv2.GaussianBlur(mask, (0, 0), float(feather_px))
+    return np.clip(mask, 0.0, 1.0).astype(np.float32)
+
+
 def sam_refine_mask(
     img_rgb: np.ndarray,
-    box: tuple,
-    model_type: str = "sam2.1-hiera-small",
+    box: Optional[tuple] = None,
+    model_type: str = "data/weights/sam2.1_t.pt",
+    use_corner_negatives: bool = True,
+    model_instance=None,
 ) -> Optional[np.ndarray]:
-    """Refines geometric card mask using Segment Anything (SAM) model."""
+    """Refine card perimeter mask on a rectified RGB patch using multi-prompt SAM2."""
     try:
         from ultralytics import SAM
     except ImportError:
         logger.warning("SAM module not installed; falling back to geometric default mask.")
         return None
     try:
-        model = SAM(model_type)
+        model = model_instance if model_instance is not None else SAM(model_type)
         h, w = img_rgb.shape[:2]
-        results = model(img_rgb, bboxes=[list(box)], verbose=False)
-        if results and results[0].masks is not None:
-            m = results[0].masks.data[0].cpu().numpy()
-            return cv2.resize(m.astype(np.float32), (w, h))
+        bbox = list(box) if box is not None else [2, 2, w - 3, h - 3]
+        if use_corner_negatives:
+            pts = [
+                [0.50 * w, 0.50 * h],
+                [0.25 * w, 0.25 * h],
+                [0.75 * w, 0.25 * h],
+                [0.75 * w, 0.75 * h],
+                [0.25 * w, 0.75 * h],
+                [1.0, 1.0],
+                [float(w - 2), 1.0],
+                [float(w - 2), float(h - 2)],
+                [1.0, float(h - 2)],
+            ]
+            lbls = [1, 1, 1, 1, 1, 0, 0, 0, 0]
+            results = model(img_rgb, bboxes=[bbox], points=[pts], labels=[lbls], verbose=False)
+        else:
+            results = model(img_rgb, bboxes=[bbox], verbose=False)
+        if results and results[0].masks is not None and len(results[0].masks.data) > 0:
+            m = results[0].masks.data[0].float().cpu().numpy()
+            return cv2.resize(m.astype(np.float32), (w, h), interpolation=cv2.INTER_LINEAR)
     except Exception as e:
         logger.warning("SAM refinement failed: %s", e)
     return None

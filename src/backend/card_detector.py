@@ -250,7 +250,7 @@ class CardDetector:
                 corners = self._lock_physical_card(img_bgr, corners)
 
             if self.refine:
-                patch, corners = self._refine_warp(img_bgr, corners)
+                patch, corners, _ = self._refine_warp(img_bgr, corners)
             else:
                 patch = self.warp_card(img_bgr, corners)
             if patch is None:
@@ -688,17 +688,17 @@ class CardDetector:
                 border_mode=cv2.BORDER_REPLICATE,
             )
             if warped is None or warped.mean() < 1:
-                return None, q
-            return cv2.cvtColor(warped, cv2.COLOR_BGR2RGB), refined_corners
+                return None, q, None
+            return cv2.cvtColor(warped, cv2.COLOR_BGR2RGB), refined_corners, None
         except Exception:
-            return None, q
+            return None, q, None
 
     def _refine_warp(self, img_bgr: np.ndarray, corners: np.ndarray):
         """Refine OBB quadrilateral via 4-Corner Heatmap Regressor or unified boundary DP."""
         if self._corner_regressor is not None:
             pred = self._corner_regressor.predict_from_proposal(img_bgr, corners)
             if pred.rectified_rgb is not None:
-                return pred.rectified_rgb, pred.scene_corners
+                return pred.rectified_rgb, pred.scene_corners, pred.warped_mask
         refined_corners = refine_card_quad(
             img_bgr=img_bgr,
             quad=corners,
@@ -707,8 +707,8 @@ class CardDetector:
         )
         patch = self.warp_card(img_bgr, refined_corners)
         if patch is not None:
-            return patch, refined_corners
-        return self.warp_card(img_bgr, corners), corners
+            return patch, refined_corners, None
+        return self.warp_card(img_bgr, corners), corners, None
 
     def warp_card(self, img_bgr: np.ndarray, corners: np.ndarray) -> Optional[np.ndarray]:
         """Perspective-warp a rotated card (4 corners) into an upright canonical RGB patch."""
