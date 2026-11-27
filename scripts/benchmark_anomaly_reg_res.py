@@ -1,4 +1,4 @@
-"""Before-vs-After ablation benchmark for DINOv2 register tokens and input resolution.
+"""Backbone and input resolution ablation benchmark for DINOv2 register tokens.
 
 Evaluates standard ``dinov2_vitb14 @ 448`` (baseline) against ``dinov2_vitb14_reg``
 across ``448``, ``672``, ``672 (multi-layer)``, and ``896`` px on:
@@ -8,7 +8,7 @@ across ``448``, ``672``, ``672 (multi-layer)``, and ``896`` px on:
    ``data/test_charizard_damaged.png``.
 
 Outputs quantitative tables (JSON/CSV), calibrated PR/ROC/Cohen's d separation
-metrics, latency measurements, and before-vs-after visual heatmap comparisons.
+metrics, latency measurements, and comparative visual heatmap panels.
 """
 
 from __future__ import annotations
@@ -61,8 +61,8 @@ class EvalConfig:
 
 EVAL_CONFIGS = [
     EvalConfig(
-        key="prima_vitb14_448",
-        label="PRIMA: vitb14 @ 448",
+        key="base_vitb14_448",
+        label="Baseline: ViT-B/14 @ 448",
         model_name="dinov2_vitb14",
         img_size=448,
     ),
@@ -562,8 +562,8 @@ def _plot_per_defect_heatmap(summaries: list[dict], out_paths: list[Path]) -> No
 
 
 def _plot_real_heatmaps_comparison(summaries: list[dict], real_cases: list[dict], out_paths: list[Path]) -> None:
-    """Compare heatmaps on real damaged smartphone captures: PRIMA vs Reg + High-Res."""
-    chosen_keys = ["prima_vitb14_448", "reg_vitb14_448", "reg_vitb14_672", "reg_vitb14_896"]
+    """Compare heatmaps on real damaged smartphone captures across backbones and resolutions."""
+    chosen_keys = ["base_vitb14_448", "reg_vitb14_448", "reg_vitb14_672", "reg_vitb14_896"]
     cols_s = [s for s in summaries if s["key"] in chosen_keys]
     target_cases = [rc for rc in real_cases if rc["case_id"] in {"charizard_real_dmg", "charizard_png_dmg", "giratina_real_dmg", "gengar_real_1"}]
     if not cols_s or not target_cases:
@@ -587,7 +587,7 @@ def _plot_real_heatmaps_comparison(summaries: list[dict], real_cases: list[dict]
             ax.set_title(title, fontsize=7.5)
             ax.axis("off")
 
-    fig.suptitle("Real Card Heatmaps: Before (dinov2_vitb14 @ 448) vs After (dinov2_vitb14_reg @ 448/672/896)", fontsize=11, fontweight="bold")
+    fig.suptitle("Real Card Heatmaps Across Backbones and Input Resolutions", fontsize=11, fontweight="bold")
     fig.tight_layout()
     for p in out_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -624,16 +624,16 @@ def main() -> None:
         fig_report_dir / "01_ablation_metrics_comparison.png",
     ])
     _plot_score_distributions(summaries, [
-        exp.plots_dir / "02_score_distributions_before_after.png",
-        fig_report_dir / "02_score_distributions_before_after.png",
+        exp.plots_dir / "02_score_distributions_backbone.png",
+        fig_report_dir / "02_score_distributions_backbone.png",
     ])
     _plot_per_defect_heatmap(summaries, [
         exp.plots_dir / "03_per_defect_sensitivity.png",
         fig_report_dir / "03_per_defect_sensitivity.png",
     ])
     _plot_real_heatmaps_comparison(summaries, real_cases, [
-        exp.plots_dir / "04_real_captures_heatmaps_before_after.png",
-        fig_report_dir / "04_real_captures_heatmaps_before_after.png",
+        exp.plots_dir / "04_real_captures_heatmaps_backbone.png",
+        fig_report_dir / "04_real_captures_heatmaps_backbone.png",
     ])
 
     # Strip non-serializable numpy overlays before saving JSON
@@ -650,7 +650,7 @@ def main() -> None:
     summary_json.write_text(json.dumps(json_summaries, indent=2))
     exp.finish()
 
-    print("\n=== ANOMALYDINO BEFORE vs AFTER SUMMARY ===")
+    print("\n=== ANOMALYDINO BACKBONE & RESOLUTION ABLATION SUMMARY ===")
     header = f"{'Config':<34} | {'ROC-All':>7} | {'ROC-Sub':>7} | {'d-Sub':>6} | {'TPR@5%':>6} | {'Rho':>6} | {'Lat(ms)':>7}"
     print(header)
     print("-" * len(header))

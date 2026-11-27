@@ -39,6 +39,7 @@ class CornerPatchPrediction:
     patch_corners: np.ndarray        # (4, 2) in patch [0..PATCH_W, 0..PATCH_H]
     scene_corners: np.ndarray        # (4, 2) in scene image coordinates
     patch_mask: np.ndarray           # (PATCH_H, PATCH_W) auxiliary foreground mask
+    warped_mask: np.ndarray          # (TARGET_H, TARGET_W) rectified foreground mask in [0, 1]
     heatmaps: np.ndarray             # (4, H/2, W/2) corner probability maps
     rectified_rgb: np.ndarray        # (TARGET_H, TARGET_W, 3) anti-aliased rectified card
     M_sim_inv: np.ndarray            # (2, 3) inverse affine mapping patch -> scene
@@ -259,11 +260,25 @@ class CornerHeatmapRegressor:
             antialiased=True,
         )
         rect_rgb = cv2.cvtColor(rect_bgr, cv2.COLOR_BGR2RGB)
+
+        # Project auxiliary patch mask directly into canonical (TARGET_H, TARGET_W) space
+        M_patch_to_rect = cv2.getPerspectiveTransform(patch_corners.astype(np.float32), dst)
+        warped_mask = cv2.warpPerspective(
+            np.clip(mask_full, 0.0, 1.0).astype(np.float32),
+            M_patch_to_rect,
+            (tw, th),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=0.0,
+        )
+        warped_mask = np.clip(warped_mask, 0.0, 1.0).astype(np.float32)
+
         return CornerPatchPrediction(
             patch_bgr=patch_bgr,
             patch_corners=patch_corners,
             scene_corners=scene_corners,
             patch_mask=mask_full,
+            warped_mask=warped_mask,
             heatmaps=probs[0].cpu().numpy(),
             rectified_rgb=rect_rgb,
             M_sim_inv=M_inv,

@@ -94,9 +94,11 @@ TARGET_SIZE = (
 )
 ANOMALY_THRESHOLD = float(_CFG.get("anomaly", {}).get("threshold", 0.400))
 DEFECT_AREA_WEIGHT = float(_CFG.get("anomaly", {}).get("defect_area_weight", 0.35))
-DEFECT_PIXEL_THRESHOLD = float(_CFG.get("anomaly", {}).get("defect_pixel_threshold", 0.28))
-DEFAULT_DEAD_ZONE = float(_CFG.get("anomaly", {}).get("dead_zone", 0.30))
-DEFAULT_GAMMA = float(_CFG.get("anomaly", {}).get("gamma", 2.0))
+DEFECT_PIXEL_THRESHOLD = float(_CFG.get("anomaly", {}).get("defect_pixel_threshold", 0.21))
+DEFAULT_DEAD_ZONE = float(_CFG.get("anomaly", {}).get("dead_zone", 0.22))
+DEFAULT_GAMMA = float(_CFG.get("anomaly", {}).get("gamma", 0.85))
+DEFAULT_HEATMAP_VMAX = float(_CFG.get("anomaly", {}).get("heatmap_vmax_anchor", ANOMALY_THRESHOLD))
+DEFAULT_HEATMAP_BLUR_SIGMA = float(_CFG.get("anomaly", {}).get("heatmap_blur_sigma", 4.0))
 
 _FEATURE_CACHE_DIR = str(_CFG.get("catalog", {}).get("feature_cache_dir", "data/reference_cache/dinov2_features"))
 
@@ -178,8 +180,9 @@ def heatmap_overlay(
     adaptive_alpha: bool = True,
     bilateral_smoothing: bool = True,
     style: str = "jet",
-    vmax_anchor: float = ANOMALY_THRESHOLD,
+    vmax_anchor: float = DEFAULT_HEATMAP_VMAX,
     base_alpha: float = 0.60,
+    blur_sigma: float = DEFAULT_HEATMAP_BLUR_SIGMA,
 ) -> np.ndarray:
     """Generates defect heat map overlaid onto the original image.
 
@@ -215,7 +218,8 @@ def heatmap_overlay(
         anomaly_map.astype(np.float32), (w, h), interpolation=cv2.INTER_LANCZOS4
     )
 
-    anomaly_map_resized = cv2.GaussianBlur(anomaly_map_resized, (0, 0), 9)
+    if blur_sigma > 0:
+        anomaly_map_resized = cv2.GaussianBlur(anomaly_map_resized, (0, 0), float(blur_sigma))
     if valid_mask is not None:
         anomaly_map_resized = anomaly_map_resized * valid_mask
 
@@ -512,14 +516,14 @@ class PokemonAnomalyDetector:
             mask = self._build_mask(img.shape)
 
         if self.subpixel_alignment and not self._loading_reference:
-            if self._ref_align_map is not None:
+            if self._ref_gray_align is not None:
+                img = self._align_query_subpixel(img)
+            elif self._ref_align_map is not None:
                 img, aligned_mask, _ = align_patch_to_reference_homography(
                     img, self._ref_align_map, mask=mask if override_mask is not None else None
                 )
                 if override_mask is not None and aligned_mask is not None:
                     mask = aligned_mask
-            elif self._ref_gray_align is not None:
-                img = self._align_query_subpixel(img)
 
         if not self._loading_reference:
             if self.lab_color_matching and self._ref_lab_stats is not None:
@@ -588,18 +592,16 @@ class PokemonAnomalyDetector:
                 th, tw = self._processing_size
                 base_img = cv2.resize(base_img, (tw, th), interpolation=cv2.INTER_LANCZOS4)
                 base_mask = self._build_mask(base_img.shape)
-                if self.luma_matching_enabled or self.lab_color_matching:
-                    self._ref_luma_stats = compute_luma_stats(base_img)
-                    logger.info("Luma matching target (mean=%.1f, std=%.1f)", *self._ref_luma_stats)
+                self._ref_luma_stats = compute_luma_stats(base_img)
                 if self.lab_color_matching:
                     self._ref_lab_stats = compute_lab_stats(base_img, mask=base_mask)
                 if self.subpixel_alignment:
-                    self._ref_align_map = build_alignment_feature_map(base_img, align_size_wh=(224, 315))
                     self._ref_gray_align = cv2.GaussianBlur(
                         cv2.resize(cv2.cvtColor(base_img, cv2.COLOR_RGB2GRAY), (224, 336), interpolation=cv2.INTER_AREA),
                         (3, 3), 0,
                     )
-                    logger.info("Reference alignment template prepared")
+                    self._ref_align_map = build_alignment_feature_map(base_img, align_size_wh=(224, 315))
+                logger.info("Reference photometric & alignment template prepared (L=%.1f, std=%.1f)", *self._ref_luma_stats)
             except Exception as e:
                 logger.warning("Reference stats/template setup failed: %s", e)
                 self._ref_luma_stats = None

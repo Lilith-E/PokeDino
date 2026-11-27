@@ -16,9 +16,8 @@ paths:
   report_dir: report
 
 # -- Modulo 1: Rilevamento della carta (YOLO OBB) -----------------------------
-# -- Modulo 1: Rilevamento della carta (YOLO OBB) -----------------------------
 detector:
-  backend: obb_unet             # obb_pbl | obb_corner | obb_unet | seg_yolo | seg_zeroshot | seg_semantic
+  backend: obb_corner           # Active default: YOLO11l-OBB Heavy + 4-Corner Heatmap Regressor
   corner_regressor:
     obb_weights: data/weights/yolo11l_obb_heavy_best.pt
     weights: data/weights/corner_heatmap_best.pt
@@ -193,26 +192,28 @@ clahe:
 
 # -- Modulo 3: Rilevamento anomalie superficiali (DINOv2) ---------------------
 anomaly:
-  model: dinov2_vitb14           # Supports dinov2_vitb14 or dinov2_vitb14_reg
-  img_size: 448                  # Matches calibrated condition bands (518 supported with reg backbone)
+  model: dinov2_vitb14_reg
+  img_size: 518                # Native DINOv2 ViT-B/14-reg resolution (beats 672 in accuracy & 2.2x faster)
   target_size: [630, 448]
-  scale_with_resolution: true    # Proportions spatial radius & cluster area to img_size / 448
-  feature_layers: null           # Optional multi-layer ViT block averaging (e.g. [5, 8, 11])
-  luma_matching: true            # Global exposure matching of the query toward the reference luminance
-  lab_color_matching: false      # Optional full LAB L + damped a,b white-balance normalization inside mask
-  subpixel_alignment: false      # Optional reference-guided bounded homography ECC in Stage 6
-  patch_variance_norm: false     # Optional inverse self-variation weighting across the few-shot memory bank
+  scale_with_resolution: true  # Proportions spatial radius & cluster area to img_size / 448
+  feature_layers: [5, 8, 11]   # Multi-layer ViT block averaging (mid-to-deep features)
+  luma_matching: true          # Global exposure matching of the query toward the reference luminance
+  lab_color_matching: true     # Full LAB L + damped a,b white-balance normalization inside mask
+  subpixel_alignment: true     # ECC sub-pixel alignment of query to reference template
+  patch_variance_norm: true    # Inverse self-variation weighting across the few-shot memory bank
   orientation_canonicalization: true  # Score 0/90/180/270 orientations, keep the best (rotation-invariant inspection)
   knn_neighbors: 1
   score_top_percent: 1.0       # Media dell'1% superiore delle distanze dei patch
   threshold: 0.620             # Soglia decisionale di anomalia calibrata (difettosa vs integra)
   defect_area_weight: 0.15     # Peso dell'estensione dei difetti sullo score composto (bilanciato a 0.15 per tolleranza foil)
-  defect_pixel_threshold: 0.28 # Soglia di distanza patch oltre la quale è considerata anomalia
+  defect_pixel_threshold: 0.21 # Soglia di distanza patch oltre la quale è considerata anomalia (scalata per L5,8,11)
   calibration:
     n_pristine_cards: 10
     strategy: percentile_95   # Use 95th percentile of pristine scores (robust to outliers)
-  dead_zone: 0.30              # Noise gate su distanza raw: distanze < dead_zone → blu pieno (filtraggio rumore ottico)
-  gamma: 1.4                   # Esponente non lineare di contrasto dei difetti
+  dead_zone: 0.22              # Noise gate su distanza raw per L5,8,11: distanze < dead_zone → blu pieno
+  heatmap_vmax_anchor: 0.420   # Distanza raw resa come rosso pieno (scalata per L5,8,11)
+  heatmap_blur_sigma: 4.0      # Blur gaussiano leggero che preserva i difetti localizzati
+  gamma: 0.85                  # Esponente di contrasto della heatmap
   # Spatial-aware k-NN: vincolo di vicinato spaziale sui match
   spatial:
     enabled: true
