@@ -305,9 +305,7 @@ def main() -> None:
             conf = float(props[0]["conf"])
             pred = corner_reg.predict_from_proposal(bgr, raw_q)
             h_i, w_i = bgr.shape[:2]
-            rect_q = cv2.minAreaRect(pred.scene_corners.astype(np.float32))
-            rw, rh = rect_q[1]
-            ar = max(rw, rh) / max(min(rw, rh), 1e-3)
+            ar = _box_aspect_ratio_main_convention(pred.scene_corners)
             area_ratio = float(cv2.contourArea(pred.scene_corners.astype(np.float32)) / max(1, h_i * w_i))
             qg_res = quality_gate.evaluate(
                 cv2.cvtColor(pred.rectified_rgb, cv2.COLOR_RGB2BGR),

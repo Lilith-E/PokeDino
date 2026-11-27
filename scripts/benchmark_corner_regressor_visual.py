@@ -1,9 +1,9 @@
-"""Direct patch-level visual & quantitative benchmark of SOTA 4-Corner Heatmap Regressor.
+"""Direct patch-level visual & quantitative benchmark of the 4-Corner Heatmap Regressor.
 
 Starts from the EXACT SAME frozen detector ROI patch (oriented + 24% padded) and compares:
   1. Initial Proposal (Raw OBB)
   2. Classical DP-IRLS (Peak 8-DOF)
-  3. SOTA Deep Learning: 4-Corner Heatmap Regressor (MobileNetV3-UNet + Soft-Argmax)
+  3. Learned Refiner: 4-Corner Heatmap Regressor (MobileNetV3-UNet + Soft-Argmax)
 
 Evaluates on:
   - pokemon_seg/test (exact corner error, <=1/2/3px hit rate, Mask IoU, Border Clipping Rate)
@@ -197,7 +197,7 @@ def main() -> None:
         "1. Raw OBB Heavy",
         "2. Classical DP-IRLS (Peak 8-DOF)",
         "3. Canonical UNet (obb_unet)",
-        "4. SOTA 4-Corner Heatmap (obb_corner)",
+        "4. 4-Corner Heatmap (obb_corner)",
     ]
     errs = {m: [] for m in methods}
     ious = {m: [] for m in methods}
@@ -229,7 +229,7 @@ def main() -> None:
             ("1. Raw OBB Heavy", raw_q),
             ("2. Classical DP-IRLS (Peak 8-DOF)", q_dp),
             ("3. Canonical UNet (obb_unet)", q_unet),
-            ("4. SOTA 4-Corner Heatmap (obb_corner)", pred_hm.scene_corners),
+            ("4. 4-Corner Heatmap (obb_corner)", pred_hm.scene_corners),
         ):
             errs[m_name].append(align_corner_error(q_pred, gt_q))
             proj_m = project_patch_mask_to_scene(q_pred, np.ones((TARGET_H, TARGET_W), dtype=np.float32), (h, w))

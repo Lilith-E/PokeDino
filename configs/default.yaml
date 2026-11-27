@@ -16,9 +16,8 @@ paths:
   report_dir: report
 
 # -- Modulo 1: Rilevamento della carta (YOLO OBB) -----------------------------
-# -- Modulo 1: Rilevamento della carta (YOLO OBB) -----------------------------
 detector:
-  backend: obb_unet             # obb_pbl | obb_corner | obb_unet | seg_yolo | seg_zeroshot | seg_semantic
+  backend: obb_corner           # Active default: YOLO11l-OBB Heavy + 4-Corner Heatmap Regressor
   corner_regressor:
     obb_weights: data/weights/yolo11l_obb_heavy_best.pt
     weights: data/weights/corner_heatmap_best.pt

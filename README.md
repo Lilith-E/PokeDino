@@ -1,256 +1,125 @@
 # PokéDINO
 
-> **Automated Visual Inspection and Condition Grading for Collectible Trading Cards**  
-> *A Deep Learning & Computer Vision System*
+PokéDINO is a computer vision system for automated localization, perspective rectification, surface anomaly inspection, and condition grading of collectible Pokémon TCG cards from unconstrained smartphone photographs.
 
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-EE4C2C.svg?logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Ultralytics](https://img.shields.io/badge/YOLO11-OBB-00FFFF.svg)](https://github.com/ultralytics/ultralytics)
-[![Vision](https://img.shields.io/badge/DINOv2-ViT--B%2F14-FF6F00.svg)](https://github.com/facebookresearch/dinov2)
+Every card query passes through a seven-stage pipeline configured in [`configs/default.yaml`](configs/default.yaml):
 
----
-
-## Table of Contents
-
-- [Overview](#overview)
-- [System Architecture](#system-architecture)
-- [Repository Structure](#repository-structure)
-- [Getting Started](#getting-started)
-  - [Prerequisites](#1-prerequisites)
-  - [Environment Setup](#2-environment-setup)
-  - [Model Weights](#3-model-weights)
-  - [Running the Web Demo](#4-running-the-web-demo)
-- [Evaluation & Benchmarks](#evaluation--benchmarks)
-- [Technical Report & Documentation](#technical-report--documentation)
-- [References](#references)
+1. **Pre-Detection Quality Screen (`QuickRejectRaw`)**: Fast screening on raw BGR frames checking minimum spatial dimensions (`>= 300 px`), pixel standard deviation (`>= 10.0`), and Laplacian variance (`>= 15.0`).
+2. **Oriented Card Localization (`YOLO11l-OBB Heavy`)**: Oriented bounding box detection trained on 18,168 synthetic scenes (`pokemon_obb_unified`), evaluated with adaptive test-time augmentation (`np.rot90` views plus 8% `BORDER_REPLICATE` padding for tight framing) and aspect-ratio gating (`[1.15, 1.65]`, canonical `88/63 ≈ 1.397`).
+3. **Perspective Corner Refinement (`obb_corner`)**: `CornerHeatmapRegressor` (MobileNetV3-UNet predicting 4 corner heatmaps at `128x96` with spatial soft-argmax inside a 24% padded canonical proposal), estimating an exact planar homography to warp each card onto `(448, 630)` RGB.
+4. **Post-Warp Quality Gate (`ImageQualityGate`)**: Weighted admissibility assessment (`min_score = 0.35`) combining sharpness (`0.35`), exposure (`0.20`), noise (`0.15`), glare (`0.10`), resolution (`0.10`), detection confidence (`0.05`), aspect ratio (`0.03`), and relative frame area (`0.02`, hard reject below 15%).
+5. **Perimeter Masking & Radiometric Normalization**: Calibrated analytical `rounded_rect_mask` (`corner_radius_frac = 0.035`, `erode_frac = 0.002`, `feather_px = 1`) paired with Reinhard CIELAB luminance matching and masked CLAHE (`clip_limit = 2.0`, `tile_grid_size = [8, 8]`).
+6. **Few-Shot Surface Inspection (`AnomalyDINO`)**: `DINOv2 ViT-B/14-Reg` (`dinov2_vitb14_reg` at `518 px`, `52x37` patch grid, multi-layer blocks `[5, 8, 11]`) matching query patches against a 21-image photometric few-shot memory bank cached on disk (`data/reference_cache/dinov2_features`). Combines masked LAB chromatic normalization, bounded Euclidean ECC sub-pixel alignment, intra-bank patch-variance weighting, spatial-aware $k$-NN (`radius_patches = 3.0`, scaled proportionally to input resolution), connected-component morphology scoring, and dead-zone/gamma JET heatmap rendering.
+7. **Condition Grading**: Consolidated three-tier condition assignment (`Near Mint/Mint`, `Good/Excellent`, `Poor/Played`) backed by continuous spatial heatmaps. Threshold recalibration on the `518 px` multi-layer score scale is deferred pending supervised downstream classification.
 
 ---
 
-## Overview
+## Architecture Comparison & Retained Baselines
 
-PokéDINO is an end-to-end computer vision and deep learning system designed for the automated localization, rectification, anomaly detection, and condition grading of collectible trading cards from unconstrained camera captures.
+Alternative localization and segmentation backends remain implemented behind [`build_card_detector`](src/backend/card_detector.py) strictly for reproducible comparative evaluation in benchmark scripts:
 
-By combining oriented bounding box localization (YOLO11s-OBB) with analytical edge refinement (Physical Boundary Locking, PBL), two-stage image quality screening, local contrast normalization (CLAHE), and self-supervised feature embeddings (DINOv2 ViT-B/14), the pipeline detects surface scratches, edge whitening, creases, and centering defects, mapping cards onto a calibrated 3-tier condition scale (*Near Mint/Mint*, *Good/Excellent*, *Poor/Played*).
+| Backend | Stage-1 Proposal | Stage-2 Refinement / Masking | Status |
+| :--- | :--- | :--- | :--- |
+| **`obb_corner`** (Default) | `YOLO11l-OBB Heavy` | 4-Corner Heatmap Regressor + analytical `RoundedRect` | Active pipeline default |
+| `obb_unet` | `YOLO11l-OBB Heavy` | Canonical `MobileNetV3-UNet` + corridor line fitting | Comparative baseline |
+| `obb_pbl` | `YOLO11s-OBB` | CIE-Lab ring contour sweep (Physical Boundary Lock) | Historical baseline |
+| `seg_yolo` / `seg_semantic` | `YOLO11s-Seg` / `MobileNetV3-UNet` | Single-pass segmentation + Huber/edge rectifier | Comparative baseline |
+
+Experimental results across localization (`pokemon_seg`, frozen-ROI corner regression), post-warp masking (`RoundedRect` vs. `CornerMaskHead`, `Canonical UNet`, `SAM2.1`, and `FastSAM-s`), and `DINOv2` backbone ablations are documented in [`report/latex/main.pdf`](report/latex/main.pdf).
 
 ---
 
-## System Architecture
+## Repository Layout
 
 ```
-                            Camera Capture (Unconstrained Scene)
-                                            │
-                                            ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 1: Quick-Reject Image Quality Gate     │
-                    │   • Laplacian variance blur screening         │
-                    │   • Global intensity std-dev filter           │
-                    └───────────────────────┬───────────────────────┘
-                                            │ (Pass)
-                                            ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 2: Oriented Card Localization (YOLO OBB)│
-                    │   • YOLO11s-OBB with Test-Time Augmentation   │
-                    │   • Perspective rectification to 630×448 px   │
-                    └───────────────────────┬───────────────────────┘
-                                            │
-                                            ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 3: Physical Boundary Locking (PBL)     │
-                    │   • Morphological edge refinement             │
-                    │   • Sub-pixel corner & border snap            │
-                    └───────────────────────┬───────────────────────┘
-                                            │
-                                            ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 4: Stage-2 Detailed Quality Gate        │
-                    │   • Sharpness, glare, exposure, noise scoring │
-                    └───────────────────────┬───────────────────────┘
-                                            │ (Score ≥ 0.35)
-                                            ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 5: Photometric Preprocessing & Masking  │
-                    │   • CLAHE local contrast normalization        │
-                    │   • Rounded-corner feathered geometric mask   │
-                    └───────────────────────┬───────────────────────┘
-                                            │
-                     Query Crop (630×448)   │   Reference Memory Bank
-                                            ▼       ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 6: Anomaly Inspection (DINOv2 ViT-B/14) │
-                    │   • Few-shot photometric memory bank          │
-                    │   • Spatially constrained k-NN patch matching │
-                    │   • Dead-zone optical noise filtering         │
-                    │   • Gamma-corrected anomaly distance map      │
-                    └───────────────────────┬───────────────────────┘
-                                            │
-                                            ▼
-                    ┌───────────────────────────────────────────────┐
-                    │ Stage 7: Defect Morphology & Condition Grade  │
-                    │   • Connected-component cluster scoring       │
-                    │   • Consolidated 3-tier grading scale:        │
-                    │     - Near Mint / Mint (NM/M)                 │
-                    │     - Good / Excellent (GD/EX)                │
-                    │     - Poor / Played (PL/PO)                   │
-                    └───────────────────────────────────────────────┘
-```
-
----
-
-## Repository Structure
-
-```
-.
+PokeDino/
 ├── configs/
-│   └── default.yaml             # Centralized pipeline configuration
-│
+│   └── default.yaml                 # Single configuration source for all 7 stages
 ├── data/
-│   ├── card_catalog.json        # Offline Pokémon TCG metadata catalog (>20k cards)
-│   ├── test_charizard_damaged.png # Sample test image for quick inference
-│   ├── datasets/                # Dataset directory placeholder (.gitkeep)
-│   ├── weights/                 # Model checkpoints placeholder (.gitkeep)
-│   ├── reference_cache/         # DINOv2 feature cache placeholder (.gitkeep)
-│   └── uploads/                 # Runtime image upload folder (.gitkeep)
-│
-├── ReportFinale.pdf             # Compiled comprehensive academic report document (PDF)
-│
-├── scripts/                     # Scientific evaluation, calibration & benchmark scripts
-│   ├── benchmark_3way_comparison.py     # 3-way corner error benchmark: Raw YOLO vs Fine-tuned vs PBL
-│   ├── benchmark_corner_error.py        # Quantitative corner error distribution
-│   ├── benchmark_pbl_pipeline.py        # Paired Wilcoxon validation of PBL border locking
-│   ├── benchmark_rotation_invariance.py # 360-degree rotation invariance assessment
-│   ├── calibrate_threshold.py           # Anomaly decision threshold statistical calibration
-│   ├── download_hf_backgrounds.py       # Background asset downloader (Hugging Face)
-│   ├── download_hf_cards.py             # Card scan downloader (Hugging Face / TCG API)
-│   ├── eval_clahe.py                    # CLAHE local contrast enhancement evaluation
-│   ├── eval_damage.py                   # Synthetic defect detection evaluation
-│   ├── eval_e2e.py                      # End-to-end pipeline evaluation
-│   ├── eval_few_shot.py                 # Photometric few-shot memory bank evaluation
-│   ├── eval_masking.py                  # Geometric rounded mask ablation
-│   ├── eval_obb.py                      # YOLO11s-OBB detection mAP evaluation
-│   ├── finetune_obb.py                  # Edge-focused fine-tuning for YOLO OBB
-│   ├── prepare_dataset.py               # Synthetic scene generator & dataset preparation
-│   ├── test_ablation_render.py          # Visual ablation inspection test
-│   ├── test_condition.py                # 3-tier condition grading threshold test
-│   ├── test_dinov2_comparison.py        # Standard DINOv2 vs Register token comparison
-│   ├── test_spatial_morphology.py       # Spatial morphology and scratch cluster test
-│   └── train_obb.py                     # Initial training of YOLO11s-OBB on synthetic data
-│
+│   ├── card_catalog.json            # Local catalog of 20,444 cards (pokemontcg.io metadata)
+│   ├── weights/                     # Trained checkpoints (gitignored)
+│   └── reference_cache/             # Precomputed DINOv2 .npz feature banks (gitignored)
+├── report/latex/                    # Thesis report sources and compiled PDF
+├── scripts/                         # Dataset generators, training, benchmarks, and unit tests
 ├── src/
-│   ├── backend/                         # Core Python modules
-│   │   ├── card_detector.py             # YOLO OBB + TTA + PBL detector
-│   │   ├── condition.py                 # Condition grading logic & thresholds
-│   │   ├── damage.py                    # Procedural defect synthesis
-│   │   ├── detector.py                  # DINOv2 anomaly engine & memory bank
-│   │   ├── experiment.py                # Configuration loader & logging utilities
-│   │   ├── few_shot.py                  # Deterministic photometric variant generator
-│   │   ├── main.py                      # FastAPI web server & endpoints
-│   │   ├── masking.py                   # Rounded-corner feathered mask generator
-│   │   ├── pokemon_api.py               # Card catalog client & reference fetcher
-│   │   ├── preprocessing.py             # CLAHE & luminance alignment
-│   │   ├── spatial_morphology.py        # Defect clustering & scratch eccentricity
-│   │   └── quality_gate/                # Two-stage image quality gate
-│   ├── frontend/
-│   │   └── index.html                   # Single-page interactive web interface
-│   ├── anomalydino_src/                 # Third-party AnomalyDINO reference implementation
-│   └── requirements.txt                 # Backend dependency list
-│
-├── .gitignore                   # Excludes heavy datasets, checkpoints, and caches
-├── requirements.txt             # Pinned project dependencies
-└── run_server.py                # Primary entry point: starts FastAPI web demo
+│   ├── backend/
+│   │   ├── main.py                  # FastAPI server and REST endpoints
+│   │   ├── card_detector.py         # YOLO-OBB inference, adaptive TTA, and unified backend factory
+│   │   ├── corner_regressor.py      # 4-Corner Heatmap Regressor (MobileNetV3-UNet + soft-argmax)
+│   │   ├── corner_mask_head.py      # Lightweight canonical UNet + mask head baseline
+│   │   ├── canonical_refiner.py     # Canonical MobileNetV3-UNet refiner and corridor fitting
+│   │   ├── rectifier.py             # Mask-to-quad rectifier with RANSAC/Huber & edge snapping
+│   │   ├── detector.py              # AnomalyDINO scoring, ECC alignment, variance norm, heatmaps
+│   │   ├── few_shot.py              # 21-variant photometric bank generator and .npz cache
+│   │   ├── spatial_morphology.py    # Spatial-aware k-NN and connected-component morphology
+│   │   ├── masking.py               # Calibrated rounded-rectangle card mask and grid downsampling
+│   │   ├── preprocessing.py         # Masked CLAHE and CIELAB luminance/color matching
+│   │   ├── condition.py             # Three-tier condition grading helper
+│   │   ├── quality_gate/            # QuickRejectRaw (Stage 1) and ImageQualityGate (Stage 4)
+│   │   └── pokemon_api.py           # Catalog lookup and reference scan cache
+│   ├── anomalydino_src/             # Vendored AnomalyDINO reference modules (requires numpy < 2.0)
+│   └── frontend/
+│       └── index.html               # Single-page interactive inspection web UI
+└── run_server.py                    # Application launcher (uvicorn on 0.0.0.0:8000)
 ```
 
 ---
 
-## Getting Started
+## Setup & Local Execution
 
-### 1. Prerequisites
+### Environment
 
-- Python 3.11+
-- Compatible with macOS (Apple Silicon MPS), Linux (CUDA), and CPU fallback.
-
-### 2. Environment Setup
+PokéDINO targets Python 3.10+ with PyTorch (CUDA, Apple Silicon MPS, or CPU) and `numpy < 2.0` (pinned at `1.26.4` for vendored `anomalydino_src` compatibility).
 
 ```bash
-# Clone the repository
-git clone https://github.com/Lilith-E/PokeDino.git
-cd PokeDino
-
-# Create and activate a virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
-
-# Install required dependencies
+conda activate pokedino
 pip install -r requirements.txt
 ```
 
-### 3. Model Weights
+Set `POKE_DEVICE=cpu`, `POKE_DEVICE=mps`, or `POKE_DEVICE=cuda` to override automatic accelerator selection.
 
-The pipeline utilizes two model checkpoints expected in `data/weights/`:
-- `yolo11s_obb_best.pt`: Base detector trained on synthetic card scenes.
-- `yolo11s_obb_finetuned_best.pt`: Fine-tuned detector with edge-preserving loss weighting.
+### Checkpoints
 
-To train the detector from scratch:
-```bash
-python scripts/train_obb.py
-```
+Place trained weights inside `data/weights/` (configured in [`configs/default.yaml`](configs/default.yaml)):
+- Active pipeline: `yolo11l_obb_heavy_best.pt`, `corner_heatmap_best.pt`
+- Comparative evaluation baselines: `seg_canonical_unet_best.pt`, `yolo11s_obb_finetuned_best.pt`, `yolo11s_seg_best.pt`, `seg_semantic_best.pt`, `sam2.1_t.pt`, `FastSAM-s.pt`
 
-To fine-tune with boundary-focused weighting:
-```bash
-python scripts/finetune_obb.py
-```
-
-### 4. Running the Web Demo
-
-Launch the interactive FastAPI application from the project root:
+### Web Application
 
 ```bash
 python run_server.py
 ```
 
-Once started, access the service via:
-- **Interactive Web Interface**: `http://localhost:8000/app/`
-- **Interactive API Documentation (Swagger)**: `http://localhost:8000/docs`
-
-You can upload a card photograph or test using the sample provided in `data/test_charizard_damaged.png` to inspect the detected bounding box, rectified patch, DINOv2 anomaly heatmap, and predicted condition grade.
+The interactive UI is served at `http://localhost:8000/app/` and OpenAPI documentation at `http://localhost:8000/docs`. Main endpoints in [`src/backend/main.py`](src/backend/main.py):
+- `GET /status`: System state, active detector/anomaly models, and heatmap parameters.
+- `GET /search-card` / `POST /load-reference`: Catalog lookup and cached 21-variant DINOv2 reference loading.
+- `POST /detect`: Card localization, homography warp, quality gate evaluation, and backend selection (`obb_corner`, `obb_unet`, `obb_pbl`, `seg_yolo`, `seg_semantic`).
+- `POST /analyze`: End-to-end 7-stage defect scoring and base64 heatmap generation.
+- `POST /re-render-heatmap` / `POST /set-heatmap-params` / `POST /set-threshold`: Live heatmap and threshold controls without re-running the backbone.
 
 ---
 
-## Evaluation & Benchmarks
+## Verification & Benchmarks
 
-All evaluation and benchmark scripts use relative path resolution and can be run directly from the command line:
+Run the unit and integration test suites after modifying geometry, masking, anomaly scoring, or API routing:
 
 ```bash
-# Evaluate YOLO OBB detection accuracy
-python scripts/eval_obb.py
-
-# Benchmark Physical Boundary Locking (PBL) corner accuracy
-python scripts/benchmark_corner_error.py
-
-# Run paired Wilcoxon statistical test for border refinement
-python scripts/benchmark_pbl_pipeline.py
-
-# Evaluate rotation invariance across 360 degrees
-python scripts/benchmark_rotation_invariance.py
-
-# Run end-to-end validation on sample scenes
-python scripts/eval_e2e.py
-
-# Calibrate anomaly threshold on pristine samples
-python scripts/calibrate_threshold.py
+python scripts/test_spatial_morphology.py
+python scripts/test_condition.py
+python scripts/test_rectifier.py
+python scripts/test_canonical_refiner.py
+python scripts/test_corner_regressor.py
+python scripts/test_webapp_backends.py
 ```
 
+Key comparative and diagnostic scripts:
+- `scripts/benchmark_corner_regressor_visual.py`: Frozen-ROI localization comparison across raw OBB, DP-IRLS, `obb_unet`, and `obb_corner`.
+- `scripts/benchmark_postwarp_segmentation.py`: Post-warp masking comparison across `rounded_rect_mask`, `CornerMaskHead`, `Canonical UNet`, `SAM2.1`, and `FastSAM-s`.
+- `scripts/benchmark_anomaly_reg_res.py` & `scripts/benchmark_anomaly_upgrades.py`: DINOv2 register token, resolution (`448`, `518`, `672`, `896 px`), multi-layer aggregation, LAB color matching, ECC alignment, and patch-variance normalization ablations.
+- `scripts/inspect_full_pipeline_real.py`: Full 7-stage visual diagnostic on real held-out smartphone captures.
+
 ---
 
-## Technical Report & Documentation
+## Author & License
 
-- **Compiled PDF**: The complete academic thesis and technical report is available directly in [`ReportFinale.pdf`](ReportFinale.pdf).
-
----
-
-## References
-
-1. Jocher, G., & Qiu, J. (2024). *Ultralytics YOLO11*. [https://github.com/ultralytics/ultralytics](https://github.com/ultralytics/ultralytics)
-2. Oquab, M., et al. (2024). *DINOv2: Learning Robust Visual Features without Supervision*. ICLR 2024.
-3. Damm, S., Laszkiewicz, M., Lederer, J., & Fischer, A. (2025). *AnomalyDINO: Boosting Patch-based Few-shot Anomaly Detection with DINOv2*. WACV 2025.
-4. Zuiderveld, K. (1994). *Contrast Limited Adaptive Histogram Equalization*. Graphics Gems IV.
+Maintained by Elenoire Scaletta (University of Catania). See repository source headers and project documentation for academic citation and dataset attribution (`pokemon_official_tcg` and `pokemontcg.io`).

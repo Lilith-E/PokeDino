@@ -8,6 +8,7 @@ downstream classifier heads, plus real smartphone capture heatmaps.
 
 from __future__ import annotations
 
+import argparse
 import base64
 import gc
 import json
@@ -62,9 +63,9 @@ class UpgradeConfig:
 
 UPGRADE_CONFIGS = [
     UpgradeConfig(
-        key="0_prima_vitb14_448",
-        label="0. PRIMA: vitb14 @ 448",
-        short_label="0. PRIMA\nvitb14@448",
+        key="0_base_vitb14_448",
+        label="0. Baseline: ViT-B/14 @ 448",
+        short_label="0. Baseline\nvitb14@448",
         model_name="dinov2_vitb14",
         img_size=448,
     ),
@@ -281,15 +282,7 @@ def _cohens_d(a: np.ndarray, b: np.ndarray) -> float:
     return float((np.mean(b) - np.mean(a)) / pooled)
 
 
-def _evaluate_config(
-    ucfg: UpgradeConfig,
-    suite: list[dict],
-    real_cases: list[dict],
-    cache_root: Path,
-    device: str,
-) -> dict:
-    """Evaluate a single UpgradeConfig on synthetic + real captures."""
-    logger.info("=== Evaluating %s ===", ucfg.label)
+def _build_detector(ucfg: UpgradeConfig, cache_root: Path, device: str) -> PokemonAnomalyDetector:
     detector = PokemonAnomalyDetector(
         device=device,
         model_name=ucfg.model_name,
@@ -304,6 +297,50 @@ def _evaluate_config(
         patch_variance_norm=ucfg.patch_variance_norm,
     )
     detector.load_model()
+    return detector
+
+
+def _run_real_cases(detector: PokemonAnomalyDetector, real_cases: list[dict]) -> dict:
+    real_results = {}
+    last_ref = None
+    for rc in real_cases:
+        if rc["ref_path"] != last_ref:
+            detector.load_reference_images([rc["ref_path"]], card_id=f"real_{Path(rc['ref_path']).stem}")
+            last_ref = rc["ref_path"]
+        tq0 = time.perf_counter()
+        res = detector.analyze_card(rc["query_path"], use_few_shot=True)
+        dt_ms = (time.perf_counter() - tq0) * 1000.0
+        hm_bytes = base64.b64decode(res["heatmap_b64"])
+        hm_bgr = cv2.imdecode(np.frombuffer(hm_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+        real_results[rc["case_id"]] = {
+            "title": rc["title"],
+            "score": float(res["score"]),
+            "peak_score": float(res["peak_score"]),
+            "latency_ms": round(dt_ms, 1),
+            "_heatmap_rgb": cv2.cvtColor(hm_bgr, cv2.COLOR_BGR2RGB) if hm_bgr is not None else None,
+        }
+    return real_results
+
+
+def _release_detector(detector: PokemonAnomalyDetector) -> None:
+    del detector
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    elif torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+    gc.collect()
+
+
+def _evaluate_config(
+    ucfg: UpgradeConfig,
+    suite: list[dict],
+    real_cases: list[dict],
+    cache_root: Path,
+    device: str,
+) -> dict:
+    """Evaluate a single UpgradeConfig on synthetic + real captures."""
+    logger.info("=== Evaluating %s ===", ucfg.label)
+    detector = _build_detector(ucfg, cache_root, device)
 
     synthetic_records = []
     query_times = []
@@ -325,24 +362,7 @@ def _evaluate_config(
                 "peak_score": float(res["peak_score"]),
             })
 
-    real_results = {}
-    last_ref = None
-    for rc in real_cases:
-        if rc["ref_path"] != last_ref:
-            detector.load_reference_images([rc["ref_path"]], card_id=f"real_{Path(rc['ref_path']).stem}")
-            last_ref = rc["ref_path"]
-        tq0 = time.perf_counter()
-        res = detector.analyze_card(rc["query_path"], use_few_shot=True)
-        dt_ms = (time.perf_counter() - tq0) * 1000.0
-        hm_bytes = base64.b64decode(res["heatmap_b64"])
-        hm_bgr = cv2.imdecode(np.frombuffer(hm_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
-        real_results[rc["case_id"]] = {
-            "title": rc["title"],
-            "score": float(res["score"]),
-            "peak_score": float(res["peak_score"]),
-            "latency_ms": round(dt_ms, 1),
-            "_heatmap_rgb": cv2.cvtColor(hm_bgr, cv2.COLOR_BGR2RGB) if hm_bgr is not None else None,
-        }
+    real_results = _run_real_cases(detector, real_cases)
 
     prist = np.array([r["score"] for r in synthetic_records if not r["is_damaged"]], dtype=np.float64)
     dmg_all = np.array([r["score"] for r in synthetic_records if r["is_damaged"]], dtype=np.float64)
@@ -390,12 +410,7 @@ def _evaluate_config(
         "real_results": real_results,
     }
 
-    del detector
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    elif torch.backends.mps.is_available():
-        torch.mps.empty_cache()
-    gc.collect()
+    _release_detector(detector)
     return summary
 
 
@@ -449,7 +464,7 @@ def _plot_incremental_ablation(summaries: list[dict], out_paths: list[Path]) -> 
         h = bar.get_height()
         axes[2].text(bar.get_x() + bar.get_width() / 2, h + max(lat) * 0.02, f"{h:.0f} ms", ha="center", va="bottom", fontsize=7.2)
 
-    fig.suptitle("PokéDINO Incremental Upgrades Ablation (Before vs Reg@672+ML + Pipeline Improvements)", fontsize=12, fontweight="bold")
+    fig.suptitle("PokéDINO Incremental Pipeline Ablation (Backbone, Normalization, and Resolution)", fontsize=12, fontweight="bold")
     fig.tight_layout()
     for p in out_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -489,8 +504,8 @@ def _plot_per_defect_stack(summaries: list[dict], out_paths: list[Path]) -> None
 
 
 def _plot_real_stack_heatmaps(summaries: list[dict], real_cases: list[dict], out_paths: list[Path]) -> None:
-    """Visual heatmap progression on real captures: PRIMA -> Reg@672+ML -> Full Stack 672 -> Full Stack 518."""
-    keys = ["0_prima_vitb14_448", "1_reg_672_ml", "5_full_stack_672", "6_full_stack_518"]
+    """Visual heatmap progression across baseline and upgraded anomaly configurations."""
+    keys = ["0_base_vitb14_448", "1_reg_672_ml", "5_full_stack_672", "6_full_stack_518"]
     cols_s = [s for s in summaries if s["key"] in keys]
     target_cases = [rc for rc in real_cases if rc["case_id"] in {"charizard_real_dmg", "giratina_real_dmg", "gengar_real_1"}]
     if not cols_s or not target_cases:
@@ -512,7 +527,7 @@ def _plot_real_stack_heatmaps(summaries: list[dict], real_cases: list[dict], out
             )
             ax.axis("off")
 
-    fig.suptitle("Real Smartphone Captures: Before vs Reg@672+ML vs Full Upgraded Stack", fontsize=11.5, fontweight="bold")
+    fig.suptitle("Real Smartphone Captures Across Pipeline Configurations", fontsize=11.5, fontweight="bold")
     fig.tight_layout()
     for p in out_paths:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -521,6 +536,10 @@ def _plot_real_stack_heatmaps(summaries: list[dict], real_cases: list[dict], out
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Incremental AnomalyDINO ablation and plot generator.")
+    parser.add_argument("--replot-from", type=Path, default=None, help="Reuse saved synthetic summary JSON and render only clean plots + real comparison strip.")
+    args = parser.parse_args()
+
     cfg = load_config()
     set_seed(cfg["project"]["seed"])
     exp = Experiment("anomaly_upgrades_ablation", cfg)
@@ -530,25 +549,43 @@ def main() -> None:
     cache_root = exp.artifacts_dir / "bench_cache"
     fig_report_dir = PROJECT_ROOT / "report" / "figures" / "06_anomaly_detection"
 
-    suite = _prepare_synthetic_suite(bench_img_dir / "synthetic", n_cards=6, seed=int(cfg["project"]["seed"]))
     real_cases = _prepare_real_captures(bench_img_dir / "real")
 
-    summaries = []
-    for ucfg in UPGRADE_CONFIGS:
-        summary = _evaluate_config(ucfg, suite, real_cases, cache_root, device)
-        summaries.append(summary)
-        exp.log_metric(f"{ucfg.key}.roc_auc_all", summary["roc_auc_all"])
-        exp.log_metric(f"{ucfg.key}.roc_auc_subtle", summary["roc_auc_subtle"])
-        exp.log_metric(f"{ucfg.key}.cohens_d_subtle", summary["cohens_d_subtle"])
-        exp.log_metric(f"{ucfg.key}.spearman_rho", summary["spearman_rho"])
+    if args.replot_from is not None:
+        raw_summaries = json.loads(args.replot_from.read_text())
+        cfg_by_idx = list(UPGRADE_CONFIGS)
+        target_keys = {"0_base_vitb14_448", "1_reg_672_ml", "5_full_stack_672", "6_full_stack_518"}
+        target_reals = [rc for rc in real_cases if rc["case_id"] in {"charizard_real_dmg", "giratina_real_dmg", "gengar_real_1"}]
+        summaries = []
+        for idx, s in enumerate(raw_summaries):
+            ucfg = cfg_by_idx[idx]
+            s = dict(s)
+            s["key"] = ucfg.key
+            s["label"] = ucfg.label
+            s["short_label"] = ucfg.short_label
+            if ucfg.key in target_keys:
+                detector = _build_detector(ucfg, cache_root, device)
+                s["real_results"] = _run_real_cases(detector, target_reals)
+                _release_detector(detector)
+            summaries.append(s)
+    else:
+        suite = _prepare_synthetic_suite(bench_img_dir / "synthetic", n_cards=6, seed=int(cfg["project"]["seed"]))
+        summaries = []
+        for ucfg in UPGRADE_CONFIGS:
+            summary = _evaluate_config(ucfg, suite, real_cases, cache_root, device)
+            summaries.append(summary)
+            exp.log_metric(f"{ucfg.key}.roc_auc_all", summary["roc_auc_all"])
+            exp.log_metric(f"{ucfg.key}.roc_auc_subtle", summary["roc_auc_subtle"])
+            exp.log_metric(f"{ucfg.key}.cohens_d_subtle", summary["cohens_d_subtle"])
+            exp.log_metric(f"{ucfg.key}.spearman_rho", summary["spearman_rho"])
 
     _plot_incremental_ablation(summaries, [
         exp.plots_dir / "05_incremental_improvements_ablation.png",
         fig_report_dir / "05_incremental_improvements_ablation.png",
     ])
     _plot_per_defect_stack(summaries, [
-        exp.plots_dir / "06_per_defect_before_vs_after_stack.png",
-        fig_report_dir / "06_per_defect_before_vs_after_stack.png",
+        exp.plots_dir / "06_per_defect_stack_comparison.png",
+        fig_report_dir / "06_per_defect_stack_comparison.png",
     ])
     _plot_real_stack_heatmaps(summaries, real_cases, [
         exp.plots_dir / "07_real_captures_stack_comparison.png",

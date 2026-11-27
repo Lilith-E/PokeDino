@@ -67,6 +67,7 @@ class CardDetector:
 
             self._corner_regressor = CornerHeatmapRegressor(corner_regressor_weights)
             self.use_pbl = False
+            self.refine = True
 
         if weights_path is None:
             weights_path = self._find_latest_weights()
@@ -769,6 +770,8 @@ def build_card_detector(backend: Optional[str] = None, **kwargs):
             iou=float(kwargs.get("iou", obb_inf.get("iou", 0.45))),
             max_det=int(kwargs.get("max_det", obb_inf.get("max_det", 10))),
             weights_path=w_override,
+            adaptive_tta=(selected == "obb_corner") if "adaptive_tta" not in kwargs else bool(kwargs["adaptive_tta"]),
+            refine=(selected == "obb_corner") if "refine" not in kwargs else bool(kwargs["refine"]),
             corner_regressor_weights=cr_weights,
         )
     if selected == "obb_unet":
