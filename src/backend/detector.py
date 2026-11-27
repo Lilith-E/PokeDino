@@ -94,9 +94,11 @@ TARGET_SIZE = (
 )
 ANOMALY_THRESHOLD = float(_CFG.get("anomaly", {}).get("threshold", 0.400))
 DEFECT_AREA_WEIGHT = float(_CFG.get("anomaly", {}).get("defect_area_weight", 0.35))
-DEFECT_PIXEL_THRESHOLD = float(_CFG.get("anomaly", {}).get("defect_pixel_threshold", 0.28))
-DEFAULT_DEAD_ZONE = float(_CFG.get("anomaly", {}).get("dead_zone", 0.30))
-DEFAULT_GAMMA = float(_CFG.get("anomaly", {}).get("gamma", 2.0))
+DEFECT_PIXEL_THRESHOLD = float(_CFG.get("anomaly", {}).get("defect_pixel_threshold", 0.21))
+DEFAULT_DEAD_ZONE = float(_CFG.get("anomaly", {}).get("dead_zone", 0.22))
+DEFAULT_GAMMA = float(_CFG.get("anomaly", {}).get("gamma", 0.85))
+DEFAULT_HEATMAP_VMAX = float(_CFG.get("anomaly", {}).get("heatmap_vmax_anchor", ANOMALY_THRESHOLD))
+DEFAULT_HEATMAP_BLUR_SIGMA = float(_CFG.get("anomaly", {}).get("heatmap_blur_sigma", 4.0))
 
 _FEATURE_CACHE_DIR = str(_CFG.get("catalog", {}).get("feature_cache_dir", "data/reference_cache/dinov2_features"))
 
@@ -178,8 +180,9 @@ def heatmap_overlay(
     adaptive_alpha: bool = True,
     bilateral_smoothing: bool = True,
     style: str = "jet",
-    vmax_anchor: float = ANOMALY_THRESHOLD,
+    vmax_anchor: float = DEFAULT_HEATMAP_VMAX,
     base_alpha: float = 0.60,
+    blur_sigma: float = DEFAULT_HEATMAP_BLUR_SIGMA,
 ) -> np.ndarray:
     """Generates defect heat map overlaid onto the original image.
 
@@ -215,7 +218,8 @@ def heatmap_overlay(
         anomaly_map.astype(np.float32), (w, h), interpolation=cv2.INTER_LANCZOS4
     )
 
-    anomaly_map_resized = cv2.GaussianBlur(anomaly_map_resized, (0, 0), 9)
+    if blur_sigma > 0:
+        anomaly_map_resized = cv2.GaussianBlur(anomaly_map_resized, (0, 0), float(blur_sigma))
     if valid_mask is not None:
         anomaly_map_resized = anomaly_map_resized * valid_mask
 

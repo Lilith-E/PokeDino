@@ -207,12 +207,14 @@ anomaly:
   score_top_percent: 1.0       # Media dell'1% superiore delle distanze dei patch
   threshold: 0.620             # Soglia decisionale di anomalia calibrata (difettosa vs integra)
   defect_area_weight: 0.15     # Peso dell'estensione dei difetti sullo score composto (bilanciato a 0.15 per tolleranza foil)
-  defect_pixel_threshold: 0.28 # Soglia di distanza patch oltre la quale è considerata anomalia
+  defect_pixel_threshold: 0.21 # Soglia di distanza patch oltre la quale è considerata anomalia (scalata per L5,8,11)
   calibration:
     n_pristine_cards: 10
     strategy: percentile_95   # Use 95th percentile of pristine scores (robust to outliers)
-  dead_zone: 0.30              # Noise gate su distanza raw: distanze < dead_zone → blu pieno (filtraggio rumore ottico)
-  gamma: 1.4                   # Esponente non lineare di contrasto dei difetti
+  dead_zone: 0.22              # Noise gate su distanza raw per L5,8,11: distanze < dead_zone → blu pieno
+  heatmap_vmax_anchor: 0.420   # Distanza raw resa come rosso pieno (scalata per L5,8,11)
+  heatmap_blur_sigma: 4.0      # Blur gaussiano leggero che preserva i difetti localizzati
+  gamma: 0.85                  # Esponente di contrasto della heatmap
   # Spatial-aware k-NN: vincolo di vicinato spaziale sui match
   spatial:
     enabled: true
